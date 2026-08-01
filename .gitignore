@@ -1,0 +1,12 @@
+# Python 运行时缓存
+__pycache__/
+*.pyc
+
+# 打包产物
+build/
+dist/
+*.spec
+
+# 其他
+.venv/
+venv/
