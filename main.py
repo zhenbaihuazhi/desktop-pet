@@ -44,7 +44,10 @@ merged = Image.alpha_composite(bg_img, sprite)
 photo = ImageTk.PhotoImage(merged.convert("RGB"))
 label = tk.Label(root, image=photo, bg=MAGENTA)
 label.pack()
-root.geometry(f"{sprite.width}x{sprite.height}")
+# 默认出现在屏幕中央偏上（否则窗口会贴到左上角，气泡在上方就没空间）
+root.geometry(f"{sprite.width}x{sprite.height}"
+              f"+{(root.winfo_screenwidth() - sprite.width) // 2}"
+              f"+{(root.winfo_screenheight() - sprite.height) // 3}")
 
 # ---- 第4课新增：点击弹台词 ----
 bubble = None       # 记录当前显示的气泡窗口
@@ -55,6 +58,12 @@ BUBBLE_FONT    = ("黑体", 13)          # 字体：黑体
 BUBBLE_FILL    = "#FFF3F7"             # 气泡底色：极浅粉
 BUBBLE_OUTLINE = "#F5A9C0"             # 描边：粉色（贴合爱莉希雅的立绘）
 BUBBLE_TEXT    = "#7A3B50"             # 文字：深玫瑰色，黑体下清晰可读
+
+# 气泡尾巴尖要"咬"在立绘内部的哪个位置（坐标从图片左上角算起）
+# 当前立绘的左猫耳大约在 x=8~80、y=132~176，取 (45, 110) 让气泡贴住猫耳上方偏左
+# 换立绘 / 想微调：改大 → 尾巴尖往右/往下；改小 → 往左/往上
+EAR_X = 45   # 尾巴尖的横向目标位置
+EAR_Y = 110  # 尾巴尖的纵向目标位置（猫耳顶端上方一点点）
 
 def close_current_bubble():
     """关掉现在显示的气泡，并取消它的定时器（避免点太快叠成一摞）"""
@@ -81,9 +90,8 @@ def measure_text(b, line):
     tmp.destroy()
     return size
 
-def draw_bubble(b, line, w_text, h_text, tail_up):
-    """在气泡窗口里画"圆角主体 + 尾巴 + 文字"。
-    tail_up=True 表示尾巴朝上（气泡在角色脚下）。返回气泡的 (宽, 高)。"""
+def draw_bubble(b, line, w_text, h_text):
+    """在气泡窗口里画"圆角主体 + 尾巴 + 文字"。返回气泡的 (宽, 高)。"""
     pad_x, pad_y = 20, 10   # 文字到气泡边缘的留白
     radius = 18             # 圆角半径：越大越圆
     tail_w, tail_h = 18, 12 # 小尾巴的宽和高
@@ -93,31 +101,24 @@ def draw_bubble(b, line, w_text, h_text, tail_up):
     cv = tk.Canvas(b, width=bw, height=bh, bg=MAGENTA, highlightthickness=0)
     cv.pack()
 
-    cx = bw // 2
-    if tail_up:
-        # 尾巴朝上：尾巴占顶部一小截，圆角主体在下面
-        round_rect(cv, 1, tail_h + 1, bw - 1, bh - 1, radius,
-                   fill=BUBBLE_FILL, outline=BUBBLE_OUTLINE, width=2)
-        cv.create_polygon([cx - tail_w // 2, tail_h,
-                           cx + tail_w // 2, tail_h,
-                           cx, 1],
-                          fill=BUBBLE_FILL, outline=BUBBLE_OUTLINE, width=2)
-        text_y = tail_h + pad_y + h_text // 2
-    else:
-        # 尾巴朝下：主体在上，尾巴在底部
-        round_rect(cv, 1, 1, bw - 1, bh - tail_h - 1, radius,
-                   fill=BUBBLE_FILL, outline=BUBBLE_OUTLINE, width=2)
-        cv.create_polygon([cx - tail_w // 2, bh - tail_h,
-                           cx + tail_w // 2, bh - tail_h,
-                           cx, bh - 1],
-                          fill=BUBBLE_FILL, outline=BUBBLE_OUTLINE, width=2)
-        text_y = pad_y + h_text // 2
+    # 气泡主体：圆角矩形（上半部分）
+    round_rect(cv, 1, 1, bw - 1, bh - tail_h - 1, radius,
+               fill=BUBBLE_FILL, outline=BUBBLE_OUTLINE, width=2)
 
-    cv.create_text(bw // 2, text_y, text=line, font=BUBBLE_FONT, fill=BUBBLE_TEXT)
+    # 小尾巴：底部正中央的"尖尖"，指向角色
+    cx = bw // 2
+    cv.create_polygon([cx - tail_w // 2, bh - tail_h,
+                       cx + tail_w // 2, bh - tail_h,
+                       cx, bh - 1],
+                      fill=BUBBLE_FILL, outline=BUBBLE_OUTLINE, width=2)
+
+    # 台词文字（黑体，居中）
+    cv.create_text(bw // 2, pad_y + h_text // 2, text=line,
+                   font=BUBBLE_FONT, fill=BUBBLE_TEXT)
     return bw, bh
 
 def show_line():
-    """点一下 → 抽一句台词 → 在角色头顶（或脚下）弹出气泡 → 2.5秒后自动消失"""
+    """点一下 → 抽一句台词 → 在角色左上方弹出气泡 → 2.5秒后自动消失"""
     global bubble, bubble_timer
     close_current_bubble()
     line = random.choice(LINES)  # 从台词池随机抽一句
@@ -129,22 +130,18 @@ def show_line():
     b.config(bg=MAGENTA)
     b.attributes("-transparentcolor", MAGENTA)
 
-    # 先量文字尺寸，判断气泡放头顶还是脚下
+    # 先量文字尺寸
     w_text, h_text = measure_text(b, line)
-    approx_h = h_text + 10 * 2 + 12   # 粗略高度：文字 + 上下留白 + 尾巴
-    tail_up = (root.winfo_y() - approx_h) < 0  # 头顶放不下 → 翻到脚下
-
-    bw, bh = draw_bubble(b, line, w_text, h_text, tail_up)
+    bw, bh = draw_bubble(b, line, w_text, h_text)
     b.update_idletasks()
 
-    # 定位：和角色水平对齐，尾巴尖贴着角色（头顶或脚下）
-    x = root.winfo_x() + (root.winfo_width() - bw) // 2
-    if tail_up:
-        y = root.winfo_y() + root.winfo_height() + 2   # 角色下方，尾巴朝上
-    else:
-        y = root.winfo_y() - bh + 2                     # 角色上方，尾巴朝下
-    # 防溢出：别让气泡超出屏幕右/下边缘（左/上边缘 Windows 自己会兜底）
+    # 定位：让气泡尾巴尖"咬"在左猫耳上方一点点，主体自然往猫耳左上方延伸
+    # 尾巴尖在气泡底部正中央，所以让气泡中点对准 (EAR_X, EAR_Y) 即可
+    x = root.winfo_x() + EAR_X - bw // 2
+    y = root.winfo_y() + EAR_Y - bh
+    # 防溢出：别让气泡跑出屏幕（Windows 的负坐标会跑到屏幕另一头，必须挡住）
     x = min(max(x, 0), root.winfo_screenwidth() - bw)
+    y = max(y, 0)
     b.geometry(f"+{x}+{y}")
     bubble = b
 
