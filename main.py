@@ -238,21 +238,70 @@ def load_memory():
 
 # ---- v0.3 第7课：双击角色，和她聊天 ----
 def open_chat():
-    """双击角色 → 弹出对话输入框，输入后爱莉希雅回复"""
+    """双击角色 → 弹出蔷薇水晶风格聊天窗口（可拖动）"""
     global click_timer
     if click_timer is not None:      # 双击时取消"延迟弹台词"，别让它又弹一句
         root.after_cancel(click_timer)
         click_timer = None
 
     win = tk.Toplevel(root)
-    win.title("和爱莉希雅聊天")
-    win.configure(bg="#FFF3F7")
+    win.overrideredirect(True)   # 去掉系统标题栏，自己画更华丽
     win.attributes("-topmost", True)
+    W, H = 420, 400
+    win.geometry(f"{W}x{H}")
 
-    # 上面：历史记录区（可滚动，只读文本框）
-    history_box = tk.Text(win, font=("黑体", 11), height=12,
-                          bg="white", fg="#444444", wrap="word", state="disabled")
-    history_box.pack(fill="both", expand=True, padx=10, pady=(10, 5))
+    # ---- 1. 底层画布：玫瑰粉 → 浅粉 渐变背景 ----
+    bg = tk.Canvas(win, width=W, height=H, highlightthickness=0, bd=0)
+    bg.pack(fill="both", expand=True)
+
+    top = (231, 84, 128)    # 玫瑰粉 #E75480
+    bot = (255, 240, 245)   # 浅粉 #FFF0F5
+    for y in range(H):      # 一行行画，颜色从玫瑰粉慢慢变到浅粉
+        t = y / H
+        r = int(top[0] + (bot[0] - top[0]) * t)
+        g = int(top[1] + (bot[1] - top[1]) * t)
+        b = int(top[2] + (bot[2] - top[2]) * t)
+        bg.create_line(0, y, W, y, fill=f"#{r:02x}{g:02x}{b:02x}")
+
+    # ---- 2. 顶部：深玫瑰光带 + 标题 + 水晶吊坠 + 关闭按钮 ----
+    TOP_H = 52
+    bg.create_rectangle(0, 0, W, TOP_H, fill="#D84A76", outline="")   # 光带
+    bg.create_text(W // 2, 26, text="❀ 和爱莉希雅聊天 ❀",
+                   font=("黑体", 14, "bold"), fill="#FFFFFF")
+    for cx in (30, W - 30):   # 两侧水晶吊坠（菱形 + 白色高光）
+        bg.create_polygon(cx, 10, cx + 10, 26, cx, 42, cx - 10, 26,
+                          fill="#FF9EC0", outline="")
+        bg.create_polygon(cx, 18, cx + 4, 26, cx, 34, cx - 4, 26,
+                          fill="#FFFFFF", outline="")
+    bg.create_text(W - 20, 26, text="✕", font=("黑体", 13, "bold"),
+                   fill="#FFFFFF")
+
+    # 修复拖动：按住顶部光带，移动整个窗口（和桌宠拖动同原理）
+    drag = {"x": 0, "y": 0, "wx": 0, "wy": 0}
+    def top_press(e):
+        drag.update(x=e.x_root, y=e.y_root, wx=win.winfo_x(), wy=win.winfo_y())
+    def top_move(e):
+        win.geometry(f"+{drag['wx'] + e.x_root - drag['x']}"
+                     f"+{drag['wy'] + e.y_root - drag['y']}")
+    top_hot = bg.create_rectangle(0, 0, W, TOP_H, outline="", fill="")
+    bg.tag_bind(top_hot, "<ButtonPress-1>", top_press)
+    bg.tag_bind(top_hot, "<B1-Motion>", top_move)
+    bg.tag_bind(top_hot, "<ButtonRelease-1>", lambda e: None)
+
+    # 关闭按钮（后创建 → 盖在拖动热区之上，点 ✕ 关闭、点别处拖动）
+    bg.tag_bind(bg.create_rectangle(W - 38, 8, W - 6, 44, outline="", fill=""),
+                "<Button-1>", lambda e: win.destroy())
+
+    # ---- 3. 历史卡片：外层浅粉光晕 + 内层白色圆角卡 ----
+    card_x, card_y, card_w, card_h = 18, 66, W - 36, H - 136
+    round_rect(bg, card_x - 5, card_y - 5, card_x + card_w + 5, card_y + card_h + 5,
+               20, fill="#FFD9E6", outline="")   # 光晕（大一圈的浅粉）
+    round_rect(bg, card_x, card_y, card_x + card_w, card_y + card_h,
+               16, fill="white", outline="#F5A9C0", width=2)   # 白色卡片
+    history_box = tk.Text(bg, font=("黑体", 11), wrap="word", state="disabled",
+                          bg="white", fg="#555555", bd=0, highlightthickness=0)
+    bg.create_window(card_x + 10, card_y + 10, anchor="nw", window=history_box,
+                     width=card_w - 20, height=card_h - 20)
 
     def refresh_history():
         """把 chat_history 全部显示到文本框里"""
@@ -273,27 +322,27 @@ def open_chat():
         # 只带最近 20 条给 AI（完整历史都存着，但控制长度和花费）
         reply = ask_ai(chat_history[-20:])
         chat_history.append({"role": "assistant", "content": reply})
-        save_memory()              # 存进 memory.json（第8课）
+        save_memory()              # 存进 memory.json
         refresh_history()          # 刷新窗口里的历史
         show_bubble(reply)         # 角色旁弹气泡
 
-    # 下面：输入框 + 发送按钮
-    bottom = tk.Frame(win, bg="#FFF3F7")
-    bottom.pack(fill="x", padx=10, pady=(0, 10))
-    entry = tk.Entry(bottom, font=("黑体", 12), width=26)
-    entry.pack(side="left", fill="x", expand=True)
-    tk.Button(bottom, text="发送", font=("黑体", 12),
-              bg="#F5A9C0", fg="white", command=send).pack(side="left", padx=(5, 0))
+    # ---- 4. 底部：输入框 + 玫瑰粉发送按钮 ----
+    entry = tk.Entry(bg, font=("黑体", 12), bd=0, highlightthickness=0)
+    bg.create_window(18, H - 50, anchor="nw", window=entry,
+                     width=W - 114, height=34)
+    btn = tk.Button(bg, text="发送", font=("黑体", 12, "bold"),
+                    bg="#E75480", fg="white", bd=0, activebackground="#FF85C2",
+                    command=send)
+    bg.create_window(W - 92, H - 50, anchor="nw", window=btn, width=78, height=34)
 
     entry.bind("<Return>", lambda e: send())
     entry.focus_set()   # 打开就能直接打字
     refresh_history()   # 一打开就显示已有的历史
 
-    # 把对话窗口摆在角色右边
-    win.update_idletasks()
+    # 把窗口摆在角色右边
     x = root.winfo_x() + root.winfo_width() + 10
     y = root.winfo_y()
-    win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+    win.geometry(f"{W}x{H}+{max(x, 0)}+{max(y, 0)}")
 
 
 # 事件绑定：左键按住拖动、小位移算点击；双击聊天；右键 → 菜单；Esc → 退出
