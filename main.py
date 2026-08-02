@@ -2,8 +2,10 @@
 # 第4课：点击弹随机台词
 import json
 import os
-import tkinter as tk
 import random  # 随机工具：抽台词用
+import threading  # v0.3 第9课：后台线程，让 AI 请求不卡界面
+import time       # v0.3：记录开聊天时间，防止双击弹台词
+import tkinter as tk
 from PIL import Image, ImageTk
 from ask_ai import ask_ai   # v0.3：第6课写的 AI 对话函数
 
@@ -164,6 +166,8 @@ def show_line():
 
 # 单击/双击区分：单击延迟一点弹台词，双击（开聊天）就取消掉，避免双击弹两次台词
 click_timer = None   # 记录"延迟弹台词"的定时器编号
+last_chat_at = 0.0   # 上次打开聊天窗的时间（秒）——双击第二击的松开不弹台词
+chat_win = None      # 记录已打开的聊天窗（防止重复开窗）
 
 def schedule_line():
     """延迟一点再弹随机台词（给双击留出判断时间）"""
@@ -185,22 +189,29 @@ def show_menu(e):
 # ---- 第5课：拖动 + 位移判断（区分"点一下"和"拖一下"）----
 DRAG_THRESHOLD = 5   # 位移超过几像素算"拖动"（小于等于则算"点击"）
 
-drag_start = None    # 记录按下时的（鼠标x, 鼠标y, 窗口x, 窗口y）
+# 通用窗口拖动（桌宠本体和聊天窗共用，第9课抽取）
+def drag_begin(store, e, win):
+    """记住拖动起点：鼠标屏幕坐标 + 窗口位置"""
+    store.update(x=e.x_root, y=e.y_root, wx=win.winfo_x(), wy=win.winfo_y())
+
+def drag_move(store, e, win):
+    """让窗口跟着鼠标走（起点 + 鼠标挪动的距离）"""
+    win.geometry(f"+{store['wx'] + e.x_root - store['x']}"
+                 f"+{store['wy'] + e.y_root - store['y']}")
+
+drag_start = None    # 记录拖动状态（None = 没在拖）
 
 def on_press(e):
     """左键按下：记住起点，并关掉正显示的气泡"""
     global drag_start
     close_current_bubble()
-    drag_start = (e.x_root, e.y_root, root.winfo_x(), root.winfo_y())
+    drag_start = {}
+    drag_begin(drag_start, e, root)
 
 def on_drag(e):
-    """按住移动：让窗口跟着鼠标走（起点 + 鼠标挪动的距离）"""
-    if drag_start is None:
-        return
-    mx0, my0, wx0, wy0 = drag_start
-    dx = e.x_root - mx0   # 鼠标横向挪了多少
-    dy = e.y_root - my0   # 鼠标纵向挪了多少
-    root.geometry(f"+{wx0 + dx}+{wy0 + dy}")   # 窗口也挪这么多
+    """按住移动：让窗口跟着鼠标走"""
+    if drag_start:
+        drag_move(drag_start, e, root)
 
 def on_release(e):
     """松开：算算鼠标总共挪了多远——
@@ -208,11 +219,13 @@ def on_release(e):
     global drag_start
     if drag_start is None:
         return
-    mx0, my0, wx0, wy0 = drag_start
     # 勾股定理：两点间距离 = 横向差的平方 + 纵向差的平方，再开方
-    moved = ((e.x_root - mx0) ** 2 + (e.y_root - my0) ** 2) ** 0.5
+    moved = ((e.x_root - drag_start['x']) ** 2 + (e.y_root - drag_start['y']) ** 2) ** 0.5
     drag_start = None
     if moved <= DRAG_THRESHOLD:
+        # 刚开过聊天（双击第二击的松开）就不弹台词，避免聊天窗旁冒一句
+        if time.time() - last_chat_at < 0.3:
+            return
         schedule_line()   # 算点击 → 延迟弹台词（给双击留判断时间）
 
 # ---- v0.3 第8课：持久记忆（对话存进 memory.json，启动读取）----
@@ -232,23 +245,29 @@ def load_memory():
     try:
         with open(MEMORY_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-        chat_history = data.get("chat", [])
+        # 只保留格式正确的条目（role + content），防止坏数据把聊天窗搞崩
+        chat_history = [m for m in data.get("chat", [])
+                        if isinstance(m, dict) and "role" in m and "content" in m]
     except Exception:
         pass   # 文件坏了就不加载，从空白开始
 
 # ---- v0.3 第7课：双击角色，和她聊天 ----
 def open_chat():
     """双击角色 → 弹出蔷薇水晶风格聊天窗口（可拖动）"""
-    global click_timer
+    global click_timer, chat_win, last_chat_at
+    last_chat_at = time.time()       # 记下开聊天的时间，双击第二击的松开不弹台词
+    if chat_win is not None and chat_win.winfo_exists():
+        chat_win.lift()              # 已经有聊天窗了，提到最前，别叠新窗
+        return
     if click_timer is not None:      # 双击时取消"延迟弹台词"，别让它又弹一句
         root.after_cancel(click_timer)
         click_timer = None
 
     win = tk.Toplevel(root)
+    chat_win = win                   # 记下这个聊天窗
     win.overrideredirect(True)   # 去掉系统标题栏，自己画更华丽
     win.attributes("-topmost", True)
     W, H = 420, 400
-    win.geometry(f"{W}x{H}")
 
     # ---- 1. 底层画布：玫瑰粉 → 浅粉 渐变背景 ----
     bg = tk.Canvas(win, width=W, height=H, highlightthickness=0, bd=0)
@@ -276,21 +295,28 @@ def open_chat():
     bg.create_text(W - 20, 26, text="✕", font=("黑体", 13, "bold"),
                    fill="#FFFFFF")
 
-    # 修复拖动：按住顶部光带，移动整个窗口（和桌宠拖动同原理）
-    drag = {"x": 0, "y": 0, "wx": 0, "wy": 0}
+    # 修复拖动：按住顶部光带，移动整个窗口（和桌宠拖动共用 drag_begin/drag_move）
+    drag = {}
     def top_press(e):
-        drag.update(x=e.x_root, y=e.y_root, wx=win.winfo_x(), wy=win.winfo_y())
+        drag_begin(drag, e, win)
     def top_move(e):
-        win.geometry(f"+{drag['wx'] + e.x_root - drag['x']}"
-                     f"+{drag['wy'] + e.y_root - drag['y']}")
+        drag_move(drag, e, win)
+    def top_release(e):
+        drag.clear()                  # 松开后清掉拖动状态
     top_hot = bg.create_rectangle(0, 0, W, TOP_H, outline="", fill="")
     bg.tag_bind(top_hot, "<ButtonPress-1>", top_press)
     bg.tag_bind(top_hot, "<B1-Motion>", top_move)
-    bg.tag_bind(top_hot, "<ButtonRelease-1>", lambda e: None)
+    bg.tag_bind(top_hot, "<ButtonRelease-1>", top_release)
 
+    # 关闭聊天窗（清掉记录 + 关窗），✕ 和 Esc 都能触发
+    def close_chat():
+        global chat_win
+        chat_win = None
+        win.destroy()
     # 关闭按钮（后创建 → 盖在拖动热区之上，点 ✕ 关闭、点别处拖动）
     bg.tag_bind(bg.create_rectangle(W - 38, 8, W - 6, 44, outline="", fill=""),
-                "<Button-1>", lambda e: win.destroy())
+                "<Button-1>", lambda e: close_chat())
+    win.bind("<Escape>", lambda e: close_chat())   # Esc 也能关聊天窗
 
     # ---- 3. 历史卡片：外层浅粉光晕 + 内层白色圆角卡 ----
     card_x, card_y, card_w, card_h = 18, 66, W - 36, H - 136
@@ -303,13 +329,15 @@ def open_chat():
     bg.create_window(card_x + 10, card_y + 10, anchor="nw", window=history_box,
                      width=card_w - 20, height=card_h - 20)
 
+    shown = 0   # 已经显示到文本框里的消息条数（增量刷新用）
     def refresh_history():
-        """把 chat_history 全部显示到文本框里"""
+        """把"新增加"的消息显示到文本框里（不全量重建，聊久了也不卡）"""
+        nonlocal shown
         history_box.config(state="normal")
-        history_box.delete("1.0", "end")
-        for msg in chat_history:
-            who = "你" if msg["role"] == "user" else "爱莉希雅"
-            history_box.insert("end", f"{who}：{msg['content']}\n\n")
+        for msg in chat_history[shown:]:
+            who = "你" if msg.get("role") == "user" else "爱莉希雅"
+            history_box.insert("end", f"{who}：{msg.get('content', '')}\n\n")
+        shown = len(chat_history)
         history_box.config(state="disabled")
         history_box.see("end")   # 自动滚到最新一条
 
@@ -319,12 +347,30 @@ def open_chat():
             return
         entry.delete(0, "end")
         chat_history.append({"role": "user", "content": text})
-        # 只带最近 20 条给 AI（完整历史都存着，但控制长度和花费）
-        reply = ask_ai(chat_history[-20:])
-        chat_history.append({"role": "assistant", "content": reply})
-        save_memory()              # 存进 memory.json
-        refresh_history()          # 刷新窗口里的历史
-        show_bubble(reply)         # 角色旁弹气泡
+        refresh_history()          # 立刻显示你说的
+
+        # 第9课：AI 请求放后台线程，界面不卡；失败不丢输入
+        def worker():
+            try:
+                reply = ask_ai(chat_history[-20:])   # 只带最近 20 条给 AI
+            except Exception:
+                reply = None       # 网络/接口出错
+            root.after(0, show_result, reply)   # 回主线程更新界面
+
+        def show_result(reply):
+            if reply is None:
+                # 出错：把话还给你，别丢
+                chat_history.pop()
+                entry.insert(0, text)
+                refresh_history()
+                show_bubble("诶，我这边出岔子了，网络好像不太给力…")
+                return
+            chat_history.append({"role": "assistant", "content": reply})
+            save_memory()          # 存进 memory.json
+            refresh_history()      # 显示她的回复
+            show_bubble(reply)     # 角色旁弹气泡
+
+        threading.Thread(target=worker, daemon=True).start()
 
     # ---- 4. 底部：输入框 + 玫瑰粉发送按钮 ----
     entry = tk.Entry(bg, font=("黑体", 12), bd=0, highlightthickness=0)
@@ -339,10 +385,11 @@ def open_chat():
     entry.focus_set()   # 打开就能直接打字
     refresh_history()   # 一打开就显示已有的历史
 
-    # 把窗口摆在角色右边
-    x = root.winfo_x() + root.winfo_width() + 10
-    y = root.winfo_y()
-    win.geometry(f"{W}x{H}+{max(x, 0)}+{max(y, 0)}")
+    # 把窗口摆在角色右边，且不超出屏幕
+    x = min(max(root.winfo_x() + root.winfo_width() + 10, 0),
+            root.winfo_screenwidth() - W)
+    y = min(max(root.winfo_y(), 0), root.winfo_screenheight() - H)
+    win.geometry(f"{W}x{H}+{x}+{y}")
 
 
 # 事件绑定：左键按住拖动、小位移算点击；双击聊天；右键 → 菜单；Esc → 退出
