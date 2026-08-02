@@ -165,8 +165,43 @@ pet_menu.add_command(label="退出", command=quit_pet)
 def show_menu(e):
     pet_menu.tk_popup(e.x_root, e.y_root)
 
-# 事件绑定：左键点击角色 → 弹台词；右键 → 菜单；Esc → 退出
-label.bind("<Button-1>", lambda e: show_line())
+# ---- 第5课：拖动 + 位移判断（区分"点一下"和"拖一下"）----
+DRAG_THRESHOLD = 5   # 位移超过几像素算"拖动"（小于等于则算"点击"）
+
+drag_start = None    # 记录按下时的（鼠标x, 鼠标y, 窗口x, 窗口y）
+
+def on_press(e):
+    """左键按下：记住起点，并关掉正显示的气泡"""
+    global drag_start
+    close_current_bubble()
+    drag_start = (e.x_root, e.y_root, root.winfo_x(), root.winfo_y())
+
+def on_drag(e):
+    """按住移动：让窗口跟着鼠标走（起点 + 鼠标挪动的距离）"""
+    if drag_start is None:
+        return
+    mx0, my0, wx0, wy0 = drag_start
+    dx = e.x_root - mx0   # 鼠标横向挪了多少
+    dy = e.y_root - my0   # 鼠标纵向挪了多少
+    root.geometry(f"+{wx0 + dx}+{wy0 + dy}")   # 窗口也挪这么多
+
+def on_release(e):
+    """松开：算算鼠标总共挪了多远——
+    几乎没动 = 点击（弹台词）；挪远了 = 只是拖动，不弹"""
+    global drag_start
+    if drag_start is None:
+        return
+    mx0, my0, wx0, wy0 = drag_start
+    # 勾股定理：两点间距离 = 横向差的平方 + 纵向差的平方，再开方
+    moved = ((e.x_root - mx0) ** 2 + (e.y_root - my0) ** 2) ** 0.5
+    drag_start = None
+    if moved <= DRAG_THRESHOLD:
+        show_line()   # 没挪多少 → 算点击 → 弹台词
+
+# 事件绑定：左键按住拖动、小位移算点击；右键 → 菜单；Esc → 退出
+label.bind("<ButtonPress-1>", on_press)
+label.bind("<B1-Motion>", on_drag)
+label.bind("<ButtonRelease-1>", on_release)
 label.bind("<Button-3>", show_menu)
 root.bind("<Escape>", lambda e: quit_pet())
 
