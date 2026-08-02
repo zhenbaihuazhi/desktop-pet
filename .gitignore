@@ -10,3 +10,6 @@ dist/
 # 其他
 .venv/
 venv/
+
+# API 密钥（绝不提交）
+secret.py

@@ -1,9 +1,11 @@
 # -*- coding: utf-8 -*-
 # 第4课：点击弹随机台词
+import json
 import os
 import tkinter as tk
 import random  # 随机工具：抽台词用
 from PIL import Image, ImageTk
+from ask_ai import ask_ai   # v0.3：第6课写的 AI 对话函数
 
 MAGENTA = "#FF00FF"
 
@@ -117,11 +119,10 @@ def draw_bubble(b, line, w_text, h_text):
                    font=BUBBLE_FONT, fill=BUBBLE_TEXT)
     return bw, bh
 
-def show_line():
-    """点一下 → 抽一句台词 → 在角色左上方弹出气泡 → 2.5秒后自动消失"""
+def show_bubble(text):
+    """在角色左上方弹出一个文字气泡，2.5秒后自动消失（v0.3 起接受指定文字）"""
     global bubble, bubble_timer
     close_current_bubble()
-    line = random.choice(LINES)  # 从台词池随机抽一句
 
     # 新建一个独立的小窗口当作"气泡"（还是洋红透明的魔法）
     b = tk.Toplevel(root)
@@ -131,8 +132,8 @@ def show_line():
     b.attributes("-transparentcolor", MAGENTA)
 
     # 先量文字尺寸
-    w_text, h_text = measure_text(b, line)
-    bw, bh = draw_bubble(b, line, w_text, h_text)
+    w_text, h_text = measure_text(b, text)
+    bw, bh = draw_bubble(b, text, w_text, h_text)
     b.update_idletasks()
 
     # 定位：让气泡尾巴尖"咬"在左猫耳上方一点点，主体自然往猫耳左上方延伸
@@ -154,6 +155,22 @@ def show_line():
         if b.winfo_exists():
             b.destroy()
     bubble_timer = root.after(2500, close)
+
+
+def show_line():
+    """点一下 → 抽一句随机台词 → 显示气泡"""
+    show_bubble(random.choice(LINES))
+
+
+# 单击/双击区分：单击延迟一点弹台词，双击（开聊天）就取消掉，避免双击弹两次台词
+click_timer = None   # 记录"延迟弹台词"的定时器编号
+
+def schedule_line():
+    """延迟一点再弹随机台词（给双击留出判断时间）"""
+    global click_timer
+    if click_timer is not None:
+        root.after_cancel(click_timer)   # 先取消旧的，避免重复
+    click_timer = root.after(250, show_line)
 
 # ---- 退出方式：右键弹菜单 / 按 Esc（桌宠没有标题栏，得给它一条"后门"）----
 def quit_pet():
@@ -196,13 +213,97 @@ def on_release(e):
     moved = ((e.x_root - mx0) ** 2 + (e.y_root - my0) ** 2) ** 0.5
     drag_start = None
     if moved <= DRAG_THRESHOLD:
-        show_line()   # 没挪多少 → 算点击 → 弹台词
+        schedule_line()   # 算点击 → 延迟弹台词（给双击留判断时间）
 
-# 事件绑定：左键按住拖动、小位移算点击；右键 → 菜单；Esc → 退出
+# ---- v0.3 第8课：持久记忆（对话存进 memory.json，启动读取）----
+MEMORY_FILE = os.path.join(BASE_DIR, "memory.json")   # 她的记忆档案文件
+chat_history = []   # 内存里的对话消息列表
+
+def save_memory():
+    """把对话历史写进 memory.json（每次对话后调用）"""
+    with open(MEMORY_FILE, "w", encoding="utf-8") as f:
+        json.dump({"chat": chat_history}, f, ensure_ascii=False, indent=2)
+
+def load_memory():
+    """启动时读 memory.json，把之前的对话填回记忆"""
+    global chat_history
+    if not os.path.exists(MEMORY_FILE):
+        return
+    try:
+        with open(MEMORY_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        chat_history = data.get("chat", [])
+    except Exception:
+        pass   # 文件坏了就不加载，从空白开始
+
+# ---- v0.3 第7课：双击角色，和她聊天 ----
+def open_chat():
+    """双击角色 → 弹出对话输入框，输入后爱莉希雅回复"""
+    global click_timer
+    if click_timer is not None:      # 双击时取消"延迟弹台词"，别让它又弹一句
+        root.after_cancel(click_timer)
+        click_timer = None
+
+    win = tk.Toplevel(root)
+    win.title("和爱莉希雅聊天")
+    win.configure(bg="#FFF3F7")
+    win.attributes("-topmost", True)
+
+    # 上面：历史记录区（可滚动，只读文本框）
+    history_box = tk.Text(win, font=("黑体", 11), height=12,
+                          bg="white", fg="#444444", wrap="word", state="disabled")
+    history_box.pack(fill="both", expand=True, padx=10, pady=(10, 5))
+
+    def refresh_history():
+        """把 chat_history 全部显示到文本框里"""
+        history_box.config(state="normal")
+        history_box.delete("1.0", "end")
+        for msg in chat_history:
+            who = "你" if msg["role"] == "user" else "爱莉希雅"
+            history_box.insert("end", f"{who}：{msg['content']}\n\n")
+        history_box.config(state="disabled")
+        history_box.see("end")   # 自动滚到最新一条
+
+    def send():
+        text = entry.get().strip()
+        if not text:
+            return
+        entry.delete(0, "end")
+        chat_history.append({"role": "user", "content": text})
+        # 只带最近 20 条给 AI（完整历史都存着，但控制长度和花费）
+        reply = ask_ai(chat_history[-20:])
+        chat_history.append({"role": "assistant", "content": reply})
+        save_memory()              # 存进 memory.json（第8课）
+        refresh_history()          # 刷新窗口里的历史
+        show_bubble(reply)         # 角色旁弹气泡
+
+    # 下面：输入框 + 发送按钮
+    bottom = tk.Frame(win, bg="#FFF3F7")
+    bottom.pack(fill="x", padx=10, pady=(0, 10))
+    entry = tk.Entry(bottom, font=("黑体", 12), width=26)
+    entry.pack(side="left", fill="x", expand=True)
+    tk.Button(bottom, text="发送", font=("黑体", 12),
+              bg="#F5A9C0", fg="white", command=send).pack(side="left", padx=(5, 0))
+
+    entry.bind("<Return>", lambda e: send())
+    entry.focus_set()   # 打开就能直接打字
+    refresh_history()   # 一打开就显示已有的历史
+
+    # 把对话窗口摆在角色右边
+    win.update_idletasks()
+    x = root.winfo_x() + root.winfo_width() + 10
+    y = root.winfo_y()
+    win.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+
+
+# 事件绑定：左键按住拖动、小位移算点击；双击聊天；右键 → 菜单；Esc → 退出
 label.bind("<ButtonPress-1>", on_press)
 label.bind("<B1-Motion>", on_drag)
 label.bind("<ButtonRelease-1>", on_release)
+label.bind("<Double-Button-1>", lambda e: open_chat())
 label.bind("<Button-3>", show_menu)
 root.bind("<Escape>", lambda e: quit_pet())
+
+load_memory()   # 第8课：启动时读取她的记忆（上次的对话）
 
 root.mainloop()
