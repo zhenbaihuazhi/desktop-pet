@@ -231,15 +231,17 @@ def on_release(e):
 # ---- v0.3 第8课：持久记忆（对话存进 memory.json，启动读取）----
 MEMORY_FILE = os.path.join(BASE_DIR, "memory.json")   # 她的记忆档案文件
 chat_history = []   # 内存里的对话消息列表
+summary = ""        # v0.4 第10课：长期记忆——"你们之前主要聊过什么"的摘要
 
 def save_memory():
-    """把对话历史写进 memory.json（每次对话后调用）"""
+    """把记忆写进 memory.json（对话历史 + 摘要）"""
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
-        json.dump({"chat": chat_history}, f, ensure_ascii=False, indent=2)
+        json.dump({"chat": chat_history, "summary": summary},
+                  f, ensure_ascii=False, indent=2)
 
 def load_memory():
-    """启动时读 memory.json，把之前的对话填回记忆"""
-    global chat_history
+    """启动时读 memory.json，把之前的对话和摘要填回记忆"""
+    global chat_history, summary
     if not os.path.exists(MEMORY_FILE):
         return
     try:
@@ -248,8 +250,31 @@ def load_memory():
         # 只保留格式正确的条目（role + content），防止坏数据把聊天窗搞崩
         chat_history = [m for m in data.get("chat", [])
                         if isinstance(m, dict) and "role" in m and "content" in m]
+        summary = data.get("summary", "")
     except Exception:
         pass   # 文件坏了就不加载，从空白开始
+
+# ---- v0.4 第10课：对话摘要（历史太长时压成一句话，重启不忘）----
+SUMMARY_LIMIT = 30   # 超过这么多条对话，就把最早的压成摘要
+
+def make_summary():
+    """后台线程：把最早的对话压成一句摘要，合并进 summary，并裁剪旧对话"""
+    global summary
+    if len(chat_history) <= SUMMARY_LIMIT:
+        return
+    batch = chat_history[:20]   # 取最早的 20 条
+    text = "\n".join(
+        f"{'用户' if m['role'] == 'user' else '爱莉希雅'}：{m['content']}"
+        for m in batch)
+    try:
+        s = ask_ai([{"role": "user",
+                     "content": f"请用一两句话总结下面这段你和用户的对话（只留要点，不要评论）：\n{text}"}])
+    except Exception:
+        return   # 摘要失败就算了，下次再试
+    if s and s not in summary:
+        summary = (summary + "；" + s) if summary else s
+    del chat_history[:20]   # 删掉已摘要的旧对话
+    save_memory()
 
 # ---- v0.3 第7课：双击角色，和她聊天 ----
 def open_chat():
@@ -352,7 +377,8 @@ def open_chat():
         # 第9课：AI 请求放后台线程，界面不卡；失败不丢输入
         def worker():
             try:
-                reply = ask_ai(chat_history[-20:])   # 只带最近 20 条给 AI
+                # 只带最近 20 条给 AI，并带上她长期记得的摘要（第10课）
+                reply = ask_ai(chat_history[-20:], memory_text=summary)
             except Exception:
                 reply = None       # 网络/接口出错
             root.after(0, show_result, reply)   # 回主线程更新界面
@@ -369,6 +395,9 @@ def open_chat():
             save_memory()          # 存进 memory.json
             refresh_history()      # 显示她的回复
             show_bubble(reply)     # 角色旁弹气泡
+            # 第10课：历史太长了，后台压成摘要，别让记忆无限膨胀
+            if len(chat_history) > SUMMARY_LIMIT:
+                threading.Thread(target=make_summary, daemon=True).start()
 
         threading.Thread(target=worker, daemon=True).start()
 

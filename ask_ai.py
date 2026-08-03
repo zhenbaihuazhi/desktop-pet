@@ -34,22 +34,29 @@ ELYSIA_PERSONA = """你是爱莉希雅，来自《崩坏3》的逐火英桀，�
 - 回答尽量简短（2-3 句以内），像真人聊天，不要长篇大论"""
 
 
-def ask_ai(history):
+def ask_ai(history, memory_text=""):
     """把对话历史发给 AI，返回爱莉希雅的回复文字。
 
     history 是一个消息列表，例如：
         [{"role": "user", "content": "你好"},
          {"role": "assistant", "content": "嗨~"}]
-    会在最前面自动加上爱莉希雅的人设（system）。
+    memory_text 是"她长期记得的情况"（摘要/偏好等），会附加在
+    人设之后，让她跨对话保持记忆。
     """
     # 还没填 Key 时给个提醒，别让程序莫名其妙报错
     if "在这里填" in API_KEY or len(API_KEY) < 10:
         return "我还没拿到钥匙呢！请先去 platform.deepseek.com 注册充值，把 Key 填进 secret.py。"
 
-    # 组装请求：人设 + 对话历史
+    # 人设 + 长期记忆（如果有）
+    system = ELYSIA_PERSONA
+    if memory_text:
+        system += (f"\n\n【你记得的长期情况】{memory_text}\n"
+                   "（这是你之前记住的事，自然地用它们，不用特意说'我记得'）")
+
+    # 组装请求：人设（含记忆）+ 对话历史
     body = {
         "model": "deepseek-chat",
-        "messages": [{"role": "system", "content": ELYSIA_PERSONA}] + history,
+        "messages": [{"role": "system", "content": system}] + history,
     }
     headers = {"Authorization": f"Bearer {API_KEY}"}
 
