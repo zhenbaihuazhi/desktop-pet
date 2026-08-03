@@ -232,16 +232,18 @@ def on_release(e):
 MEMORY_FILE = os.path.join(BASE_DIR, "memory.json")   # 她的记忆档案文件
 chat_history = []   # 内存里的对话消息列表
 summary = ""        # v0.4 第10课：长期记忆——"你们之前主要聊过什么"的摘要
+preferences = []    # v0.4 第11课：她记住的关于你的事（名字/喜好/习惯）
 
 def save_memory():
-    """把记忆写进 memory.json（对话历史 + 摘要）"""
+    """把记忆写进 memory.json（对话历史 + 摘要 + 偏好）"""
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
-        json.dump({"chat": chat_history, "summary": summary},
+        json.dump({"chat": chat_history, "summary": summary,
+                   "preferences": preferences},
                   f, ensure_ascii=False, indent=2)
 
 def load_memory():
-    """启动时读 memory.json，把之前的对话和摘要填回记忆"""
-    global chat_history, summary
+    """启动时读 memory.json，把之前的对话/摘要/偏好填回记忆"""
+    global chat_history, summary, preferences
     if not os.path.exists(MEMORY_FILE):
         return
     try:
@@ -251,6 +253,7 @@ def load_memory():
         chat_history = [m for m in data.get("chat", [])
                         if isinstance(m, dict) and "role" in m and "content" in m]
         summary = data.get("summary", "")
+        preferences = [p for p in data.get("preferences", []) if isinstance(p, str)]
     except Exception:
         pass   # 文件坏了就不加载，从空白开始
 
@@ -274,6 +277,32 @@ def make_summary():
     if s and s not in summary:
         summary = (summary + "；" + s) if summary else s
     del chat_history[:20]   # 删掉已摘要的旧对话
+    save_memory()
+
+# ---- v0.4 第11课：记住偏好（AI 从对话里提取"关于你的事"）----
+PREF_LIMIT = 15   # 每隔这么多条对话，提取一次偏好
+
+def extract_preferences():
+    """后台线程：让 AI 从最近对话里找出"用户提到自己的信息"，存进 preferences"""
+    global preferences
+    recent = chat_history[-10:]   # 看最近 10 条
+    text = "\n".join(
+        f"{'用户' if m['role'] == 'user' else '爱莉希雅'}：{m['content']}"
+        for m in recent)
+    try:
+        s = ask_ai([{"role": "user",
+                     "content": f"下面是对话。请找出用户提到关于自己的信息（名字、喜好、习惯、身份等），每行一条简短列出；如果没有任何就回答'无'：\n{text}"}])
+    except Exception:
+        return
+    if not s or s.strip() == "无":
+        return
+    # 每行一条，去掉序号/符号，跳过 AI 的引导语，去重后存下
+    for line in s.splitlines():
+        item = line.strip().lstrip("-·*0123456789. ")
+        if "用户提到" in item or "信息：" in item:
+            continue   # 跳过 AI 加的标题/引导语
+        if item and item not in preferences:
+            preferences.append(item)
     save_memory()
 
 # ---- v0.3 第7课：双击角色，和她聊天 ----
@@ -377,8 +406,11 @@ def open_chat():
         # 第9课：AI 请求放后台线程，界面不卡；失败不丢输入
         def worker():
             try:
-                # 只带最近 20 条给 AI，并带上她长期记得的摘要（第10课）
-                reply = ask_ai(chat_history[-20:], memory_text=summary)
+                # 组装她记得的长期情况：摘要 + 关于你的偏好（第10、11课）
+                memory_text = summary
+                if preferences:
+                    memory_text = (memory_text + "；" if memory_text else "") + "关于用户：" + "；".join(preferences)
+                reply = ask_ai(chat_history[-20:], memory_text=memory_text)
             except Exception:
                 reply = None       # 网络/接口出错
             root.after(0, show_result, reply)   # 回主线程更新界面
@@ -398,6 +430,9 @@ def open_chat():
             # 第10课：历史太长了，后台压成摘要，别让记忆无限膨胀
             if len(chat_history) > SUMMARY_LIMIT:
                 threading.Thread(target=make_summary, daemon=True).start()
+            # 第11课：每隔一段对话，提取一次"关于你的事"
+            if len(chat_history) % PREF_LIMIT == 0:
+                threading.Thread(target=extract_preferences, daemon=True).start()
 
         threading.Thread(target=worker, daemon=True).start()
 
