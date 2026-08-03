@@ -233,17 +233,18 @@ MEMORY_FILE = os.path.join(BASE_DIR, "memory.json")   # 她的记忆档案文件
 chat_history = []   # 内存里的对话消息列表
 summary = ""        # v0.4 第10课：长期记忆——"你们之前主要聊过什么"的摘要
 preferences = []    # v0.4 第11课：她记住的关于你的事（名字/喜好/习惯）
+events = []         # v0.4 第12课：她记住的重要日子 [{"date":"8月20日","desc":"生日"}, ...]
 
 def save_memory():
-    """把记忆写进 memory.json（对话历史 + 摘要 + 偏好）"""
+    """把记忆写进 memory.json（对话历史 + 摘要 + 偏好 + 重要日子）"""
     with open(MEMORY_FILE, "w", encoding="utf-8") as f:
         json.dump({"chat": chat_history, "summary": summary,
-                   "preferences": preferences},
+                   "preferences": preferences, "events": events},
                   f, ensure_ascii=False, indent=2)
 
 def load_memory():
-    """启动时读 memory.json，把之前的对话/摘要/偏好填回记忆"""
-    global chat_history, summary, preferences
+    """启动时读 memory.json，把之前的对话/摘要/偏好/重要日子填回记忆"""
+    global chat_history, summary, preferences, events
     if not os.path.exists(MEMORY_FILE):
         return
     try:
@@ -254,6 +255,8 @@ def load_memory():
                         if isinstance(m, dict) and "role" in m and "content" in m]
         summary = data.get("summary", "")
         preferences = [p for p in data.get("preferences", []) if isinstance(p, str)]
+        events = [e for e in data.get("events", [])
+                  if isinstance(e, dict) and e.get("date") and e.get("desc")]
     except Exception:
         pass   # 文件坏了就不加载，从空白开始
 
@@ -304,6 +307,44 @@ def extract_preferences():
         if item and item not in preferences:
             preferences.append(item)
     save_memory()
+
+# ---- v0.4 第12课：重要日子（你说要记住的日子，她到点提醒）----
+def extract_events(user_text):
+    """后台线程：如果用户想记住一个重要日子，用 AI 提取(日期, 事件)存进 events"""
+    global events
+    try:
+        s = ask_ai([{"role": "user",
+                     "content": f"用户刚说：'{user_text}'。判断这串话是不是想让爱莉希雅记住一个重要日子（生日/纪念日/某月某日的事）。如果是，只输出 JSON（不要其他文字）：{{\"date\":\"X月X日\",\"desc\":\"事件简述\"}}；如果不是，只输出：无"}])
+    except Exception:
+        return
+    s = (s or "").strip()
+    if not s or s == "无":
+        return
+    try:
+        ev = json.loads(s)
+    except Exception:
+        import re
+        m = re.search(r"\{.*\}", s, re.S)
+        if not m:
+            return
+        try:
+            ev = json.loads(m.group(0))
+        except Exception:
+            return
+    if isinstance(ev, dict) and ev.get("date") and ev.get("desc"):
+        if ev not in events:
+            events.append(ev)
+            save_memory()
+            root.after(0, lambda: show_bubble(f"记住啦：{ev['date']}是{ev['desc']}，我会提醒你的~"))
+
+def check_today_events():
+    """启动后检查今天是不是她记住的日子，是就用气泡提醒"""
+    t = time.localtime()
+    today = f"{t.tm_mon}月{t.tm_mday}日"
+    for ev in events:
+        if ev.get("date") == today:
+            root.after(1500, lambda: show_bubble(f"今天是{ev.get('desc')}哦~ 我没忘，一直记着呢！"))
+            break
 
 # ---- v0.3 第7课：双击角色，和她聊天 ----
 def open_chat():
@@ -402,6 +443,9 @@ def open_chat():
         entry.delete(0, "end")
         chat_history.append({"role": "user", "content": text})
         refresh_history()          # 立刻显示你说的
+        # 第12课：如果像是在记一个重要日子，后台让 AI 提取
+        if any(k in text for k in ("记住", "生日", "纪念", "节日", "日子")):
+            threading.Thread(target=extract_events, args=(text,), daemon=True).start()
 
         # 第9课：AI 请求放后台线程，界面不卡；失败不丢输入
         def worker():
@@ -465,5 +509,6 @@ label.bind("<Button-3>", show_menu)
 root.bind("<Escape>", lambda e: quit_pet())
 
 load_memory()   # 第8课：启动时读取她的记忆（上次的对话）
+check_today_events()   # 第12课：今天是她记住的重要日子就提醒
 
 root.mainloop()
